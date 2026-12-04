@@ -4,8 +4,7 @@ import { useState } from 'react';
 import {
   formatearMoneda,
   formatearDiaMes,
-  hoyMexico,
-  rangoMesActual,
+  finDelDia,
   claveFechaCalendario,
   ocurrenciasDeGastoEnRangos,
   ocurrenciasDesdeCreacion,
@@ -48,8 +47,6 @@ interface CargoDomiciliadoResumen {
   monto: number;
   fecha: Date;
   pagadoAdelantado: boolean;
-  // Todavía no llega su fecha de cobro: se muestra, pero no suma a la deuda.
-  futuro: boolean;
 }
 
 function apartadosMensualidad(compra: {
@@ -69,11 +66,13 @@ function DeudaTarjetasExpandible({
   tarjetas,
   tarjetasDetalle,
   vista,
+  periodo,
   onActualizar,
 }: {
   tarjetas: IDashboardResumen['deudaTarjetas'];
   tarjetasDetalle: IDashboardResumen['detalleTarjetas'];
   vista: Vista;
+  periodo: IResumenPeriodo;
   onActualizar: () => void;
 }) {
   const [expandido, setExpandido] = useState(false);
@@ -82,8 +81,6 @@ function DeudaTarjetasExpandible({
 
   if (tarjetas.length === 0) return null;
 
-  const hoy = hoyMexico();
-  const claveHoy = claveFechaCalendario(hoy);
 
   // Marcar un cargo como pagado mueve `pagadoAdelantadoHasta` a su fecha (lo
   // de antes también queda pagado). Desmarcarlo lo regresa a justo antes de
@@ -111,9 +108,16 @@ function DeudaTarjetasExpandible({
   // En "Próxima" solo interesa lo que falta pagar (rojo); en "Actual" y "Mes"
   // se ve el panorama completo (lo pagado en gris + lo pendiente en rojo).
   const soloPendientes = vista === 'quincena2';
-  // El resumen de tarjeta muestra las compras y los cargos domiciliados del
-  // mes de calendario actual, igual que Gastos fijos de esa misma tarjeta.
-  const rangoMes = rangoMesActual(hoy);
+  // El desglose sigue la vista elegida: la quincena actual, la próxima o el
+  // mes completo. Así cada cobro sale solo en la quincena en que cae.
+  const rango = {
+    inicio: new Date(periodo.inicio),
+    fin: finDelDia(new Date(periodo.fin)),
+  };
+  const enRango = (fecha: Date | string) => {
+    const f = new Date(fecha);
+    return f >= rango.inicio && f <= rango.fin;
+  };
 
   // Ocurrencias de cargos domiciliados que ya tienen una CompraTarjeta real
   // ligada (confirmadas con monto variable, ej. gasolina) -- ver el filtro
@@ -124,40 +128,53 @@ function DeudaTarjetasExpandible({
       .map((c) => `${c.gastoDomiciliadoOrigenId}|${claveFechaCalendario(c.fecha)}`)
   );
 
-  const inicioMesActual = rangoMes.inicio;
-  const mesActual = inicioMesActual.getUTCFullYear() * 12 + inicioMesActual.getUTCMonth();
-  const enMesActual = (fecha: string) => {
-    const f = new Date(fecha);
-    return f.getUTCFullYear() === inicioMesActual.getUTCFullYear() && f.getUTCMonth() === inicioMesActual.getUTCMonth();
+  // Una mensualidad MSI se cobra cada mes el mismo día de la compra; sale en
+  // la quincena en que cae ese día. Regresa la fecha de la mensualidad que
+  // cae dentro del rango, o null si ninguna cae ahí.
+  const mensualidadEnRango = (c: { fecha: string; numeroMeses?: number | null }): Date | null => {
+    const fechaCompra = new Date(c.fecha);
+    const mesCompra = fechaCompra.getUTCFullYear() * 12 + fechaCompra.getUTCMonth();
+    const dia = fechaCompra.getUTCDate();
+    const primerMes = rango.inicio.getUTCFullYear() * 12 + rango.inicio.getUTCMonth();
+    const ultimoMes = rango.fin.getUTCFullYear() * 12 + rango.fin.getUTCMonth();
+    for (let m = primerMes; m <= ultimoMes; m++) {
+      if (m < mesCompra || m >= mesCompra + (c.numeroMeses ?? 1)) continue;
+      const año = Math.floor(m / 12);
+      const mes = m % 12;
+      const ultimoDia = new Date(Date.UTC(año, mes + 1, 0)).getUTCDate();
+      const vence = new Date(Date.UTC(año, mes, Math.min(dia, ultimoDia)));
+      if (enRango(vence)) return vence;
+    }
+    return null;
+  };
+  const mismoMes = (a: Date, b: Date | string) => {
+    const f = new Date(b);
+    return a.getUTCFullYear() === f.getUTCFullYear() && a.getUTCMonth() === f.getUTCMonth();
   };
 
-  // El desglose de compras y cargos domiciliados corresponde siempre al mes
-  // calendario actual, independientemente de la vista de quincena seleccionada.
   const detalleTarjetas = tarjetas.map((t) => {
         const comprasBase = compras
           .filter((c) => {
             if (c.tarjetaId !== t.id) return false;
-            if (c.numeroMeses && c.numeroMeses > 1) {
-              const fechaCompra = new Date(c.fecha);
-              const mesCompra = fechaCompra.getUTCFullYear() * 12 + fechaCompra.getUTCMonth();
-              return mesActual >= mesCompra && mesActual < mesCompra + c.numeroMeses;
-            }
-            return enMesActual(c.fecha);
+            if (c.numeroMeses && c.numeroMeses > 1) return mensualidadEnRango(c) !== null;
+            return enRango(c.fecha);
           })
           .map((c) => {
             const netoCompra = gastoNeto(c.cantidad, c.devoluciones ?? []);
-            // En la vista mensual, un MSI representa solo la mensualidad de
-            // este mes. Los pagos de otras mensualidades no reducen esta cuota.
+            // Un MSI representa solo la mensualidad que cae en este periodo.
+            // Los pagos de otras mensualidades no reducen esta cuota.
             const esMSI = !!c.numeroMeses && c.numeroMeses > 1;
+            const vence = esMSI ? mensualidadEnRango(c)! : null;
+            const delMesDeLaCuota = (fecha: string) => !vence || mismoMes(vence, fecha);
             const neto = esMSI ? calcularMontoMensualMSI(netoCompra, c.numeroMeses!) : netoCompra;
             const pagosDeEstaCompra = pagos.filter((p) => p.compraTarjetaId === c.id);
             const pagadoAcumulado = pagosDeEstaCompra.reduce((s, p) => s + p.cantidad, 0);
             const saldoTotalCompra = Math.max(0, netoCompra - pagadoAcumulado);
             const cuotaVigente = esMSI ? Math.min(neto, saldoTotalCompra + pagosDeEstaCompra
-              .filter((p) => enMesActual(p.fecha))
+              .filter((p) => delMesDeLaCuota(p.fecha))
               .reduce((s, p) => s + p.cantidad, 0)) : neto;
             const montoPagado = pagosDeEstaCompra
-              .filter((p) => !esMSI || enMesActual(p.fecha))
+              .filter((p) => !esMSI || delMesDeLaCuota(p.fecha))
               .reduce((s, p) => s + p.cantidad, 0);
             const pagada = saldoTotalCompra <= 0.01 || montoPagado >= cuotaVigente - 0.01;
             const saldoPendiente = Math.max(0, cuotaVigente - montoPagado);
@@ -173,7 +190,7 @@ function DeudaTarjetasExpandible({
             // esto, la misma ocurrencia se contaba dos veces: una vez como
             // compra real y otra como estimado todavía pendiente.
             const ocurrencias = ocurrenciasDesdeCreacion(
-              ocurrenciasDeGastoEnRangos(g, [rangoMes], CORTE_1),
+              ocurrenciasDeGastoEnRangos(g, [rango], CORTE_1),
               g.fechaCreacion
             ).filter((oc) => !comprasConfirmadasKeys.has(`${g.id}|${claveFechaCalendario(oc.fecha)}`));
             // Un renglón por cobro, con su fecha, para no confundir el cobro
@@ -184,16 +201,15 @@ function DeudaTarjetasExpandible({
               monto: oc.cantidad,
               fecha: oc.fecha,
               pagadoAdelantado: !!(g.pagadoAdelantadoHasta && new Date(g.pagadoAdelantadoHasta) >= oc.fecha),
-              futuro: claveFechaCalendario(oc.fecha) > claveHoy,
             }));
           })
           .sort((a, b) => a.fecha.getTime() - b.fecha.getTime());
 
         const comprado = comprasBase.reduce((s, c) => s + c.neto, 0);
         const pagado = comprasBase.reduce((s, c) => s + Math.min(c.neto, c.montoPagado), 0) + pagos
-          .filter((p) => p.tarjetaId === t.id && !p.compraTarjetaId && enMesActual(p.fecha))
+          .filter((p) => p.tarjetaId === t.id && !p.compraTarjetaId && enRango(p.fecha))
           .reduce((s, p) => s + p.cantidad, 0);
-        const cargosPendientes = cargosBase.filter((c) => !c.pagadoAdelantado && !c.futuro).reduce((s, c) => s + c.monto, 0);
+        const cargosPendientes = cargosBase.filter((c) => !c.pagadoAdelantado).reduce((s, c) => s + c.monto, 0);
         const debeVista = Math.max(0, comprado - pagado) + cargosPendientes;
 
         const comprasTarjeta = comprasBase.filter((c) => !soloPendientes || !c.pagada);
@@ -208,7 +224,7 @@ function DeudaTarjetasExpandible({
           tarjeta: t,
           debeVista,
           comprasTarjeta,
-          cargosDomiciliados: cargosBase.filter((c) => !soloPendientes || (!c.pagadoAdelantado && !c.futuro)),
+          cargosDomiciliados: cargosBase.filter((c) => !soloPendientes || !c.pagadoAdelantado),
         };
       });
 
@@ -280,21 +296,17 @@ function DeudaTarjetasExpandible({
                     ))}
                     {cargosDomiciliados.map((c) => {
                       const clave = `${c.gastoId}|${c.fecha.toISOString()}`;
-                      const gris = c.pagadoAdelantado || c.futuro;
                       return (
                         <li key={`cargo-${clave}`} className="flex items-center justify-between gap-2 text-sm">
                           <span
                             className={`min-w-0 flex-1 truncate ${
-                              c.pagadoAdelantado ? 'text-gray-400 line-through' : c.futuro ? 'text-gray-400' : 'text-gray-700'
+                              c.pagadoAdelantado ? 'text-gray-400 line-through' : 'text-gray-700'
                             }`}
                           >
                             {c.nombre}
-                            {c.futuro && !c.pagadoAdelantado && (
-                              <span className="text-[10px] text-gray-400 ml-1">(próximo)</span>
-                            )}
                           </span>
                           <span className="text-xs text-gray-400 flex-shrink-0">{formatearDiaMes(c.fecha)}</span>
-                          <span className={`font-semibold flex-shrink-0 ${gris ? 'text-gray-400' : 'text-red-600'}`}>
+                          <span className={`font-semibold flex-shrink-0 ${c.pagadoAdelantado ? 'text-gray-400' : 'text-red-600'}`}>
                             {formatearMoneda(c.monto)}
                           </span>
                           <input
@@ -733,6 +745,7 @@ export function ResumenFinanciero({ resumen, vista, onCambiarVista, onActualizar
         tarjetas={resumen.deudaTarjetas}
         tarjetasDetalle={resumen.detalleTarjetas}
         vista={vista}
+        periodo={p}
         onActualizar={onActualizar}
       />
       <GastosDomiciliados items={gastosGasolinaItems} onActualizar={onActualizar} />

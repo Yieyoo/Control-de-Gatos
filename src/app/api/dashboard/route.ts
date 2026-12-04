@@ -244,10 +244,8 @@ export async function GET() {
             ocurrenciasDeGastoEnRangos(g, [rangoMes], CORTE_1),
             g.fechaCreacion
           );
-          // Los cobros que todavía no llegan no cuentan como deuda.
           const pendientes = ocurrencias.filter(
             (oc) =>
-              claveFechaCalendario(oc.fecha) <= claveFechaCalendario(hoy) &&
               !cargosConCompraReal.has(`${g.id}|${claveFechaCalendario(oc.fecha)}`) &&
               (!g.pagadoAdelantadoHasta || g.pagadoAdelantadoHasta < oc.fecha)
           );
@@ -265,16 +263,20 @@ export async function GET() {
     });
     const deudaTarjetasTotal = deudaTarjetas.reduce((sum, t) => sum + t.debe, 0);
     const mesActualNumero = hoy.getUTCFullYear() * 12 + hoy.getUTCMonth();
+    // El detalle de tarjetas se filtra en el cliente según la vista (quincena
+    // actual, próxima o mes), así que aquí se manda todo lo que toca cualquiera.
+    const rangosDetalle = [rangoMes, periodoActual, periodoProximo];
+    const mesProximoNumero = periodoProximo.fin.getUTCFullYear() * 12 + periodoProximo.fin.getUTCMonth();
     const comprasDetalleTarjetas = comprasTarjeta.filter((c) => {
       const fecha = new Date(c.fecha);
-      if (fechaEnRangos(fecha, [rangoMes])) return true;
+      if (fechaEnRangos(fecha, rangosDetalle)) return true;
       if (!c.numeroMeses || c.numeroMeses <= 1) return false;
       const mesCompra = fecha.getUTCFullYear() * 12 + fecha.getUTCMonth();
-      return mesActualNumero >= mesCompra && mesActualNumero < mesCompra + c.numeroMeses;
+      return mesProximoNumero >= mesCompra && mesActualNumero < mesCompra + c.numeroMeses;
     });
     const idsComprasDetalle = new Set(comprasDetalleTarjetas.map((c) => c.id));
     const pagosDetalleTarjetas = pagosTarjeta.filter((p) =>
-      fechaEnRangos(new Date(p.fecha), [rangoMes]) || (p.compraTarjetaId != null && idsComprasDetalle.has(p.compraTarjetaId))
+      fechaEnRangos(new Date(p.fecha), rangosDetalle) || (p.compraTarjetaId != null && idsComprasDetalle.has(p.compraTarjetaId))
     );
 
     const args = [
