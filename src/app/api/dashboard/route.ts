@@ -244,8 +244,10 @@ export async function GET() {
             ocurrenciasDeGastoEnRangos(g, [rangoMes], CORTE_1),
             g.fechaCreacion
           );
+          // Los cobros que todavía no llegan no cuentan como deuda.
           const pendientes = ocurrencias.filter(
             (oc) =>
+              claveFechaCalendario(oc.fecha) <= claveFechaCalendario(hoy) &&
               !cargosConCompraReal.has(`${g.id}|${claveFechaCalendario(oc.fecha)}`) &&
               (!g.pagadoAdelantadoHasta || g.pagadoAdelantadoHasta < oc.fecha)
           );

@@ -43,10 +43,13 @@ const PIN_AHORRO = '1296';
 const CORTE_1 = 10;
 
 interface CargoDomiciliadoResumen {
+  gastoId: number;
   nombre: string;
   monto: number;
-  fecha: Date | null;
+  fecha: Date;
   pagadoAdelantado: boolean;
+  // Todavía no llega su fecha de cobro: se muestra, pero no suma a la deuda.
+  futuro: boolean;
 }
 
 function apartadosMensualidad(compra: {
@@ -66,17 +69,45 @@ function DeudaTarjetasExpandible({
   tarjetas,
   tarjetasDetalle,
   vista,
+  onActualizar,
 }: {
   tarjetas: IDashboardResumen['deudaTarjetas'];
   tarjetasDetalle: IDashboardResumen['detalleTarjetas'];
   vista: Vista;
+  onActualizar: () => void;
 }) {
   const [expandido, setExpandido] = useState(false);
+  const [guardandoCargo, setGuardandoCargo] = useState<string | null>(null);
   const { compras, pagos, cargosDomiciliados: gastosDomiciliados } = tarjetasDetalle;
 
   if (tarjetas.length === 0) return null;
 
   const hoy = hoyMexico();
+  const claveHoy = claveFechaCalendario(hoy);
+
+  // Marcar un cargo como pagado mueve `pagadoAdelantadoHasta` a su fecha (lo
+  // de antes también queda pagado). Desmarcarlo lo regresa a justo antes de
+  // esa fecha, para no despagar los cobros anteriores.
+  const togglePagadoCargo = async (c: CargoDomiciliadoResumen) => {
+    const clave = `${c.gastoId}|${c.fecha.toISOString()}`;
+    setGuardandoCargo(clave);
+    try {
+      const pagadoAdelantadoHasta = c.pagadoAdelantado
+        ? new Date(c.fecha.getTime() - 1).toISOString()
+        : c.fecha.toISOString();
+      const resp = await fetch(`/api/gastos/domiciliados/${c.gastoId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pagadoAdelantadoHasta }),
+      });
+      if (!resp.ok) throw new Error('Error al actualizar el cargo');
+      onActualizar();
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setGuardandoCargo(null);
+    }
+  };
   // En "Próxima" solo interesa lo que falta pagar (rojo); en "Actual" y "Mes"
   // se ve el panorama completo (lo pagado en gris + lo pendiente en rojo).
   const soloPendientes = vista === 'quincena2';
@@ -134,7 +165,7 @@ function DeudaTarjetasExpandible({
           });
         const cargosBase: CargoDomiciliadoResumen[] = gastosDomiciliados
           .filter((g) => g.activo && g.tarjetaId === t.id)
-          .map((g) => {
+          .flatMap((g) => {
             // Si una ocurrencia ya se confirmó con un monto real (ej.
             // gasolina, ver confirmarCargoTarjetaDomiciliado), existe una
             // CompraTarjeta real ligada a ella -- se excluye de lo proyectado
@@ -145,25 +176,24 @@ function DeudaTarjetasExpandible({
               ocurrenciasDeGastoEnRangos(g, [rangoMes], CORTE_1),
               g.fechaCreacion
             ).filter((oc) => !comprasConfirmadasKeys.has(`${g.id}|${claveFechaCalendario(oc.fecha)}`));
-            const fechaMasReciente = ocurrencias.reduce<Date | null>(
-              (max, oc) => (!max || oc.fecha > max ? oc.fecha : max),
-              null
-            );
-            const monto = ocurrencias.reduce((s, oc) => s + oc.cantidad, 0);
-            const pagadoAdelantado = !!(
-              g.pagadoAdelantadoHasta &&
-              fechaMasReciente &&
-              new Date(g.pagadoAdelantadoHasta) >= fechaMasReciente
-            );
-            return { nombre: g.nombre, monto, fecha: fechaMasReciente, pagadoAdelantado };
+            // Un renglón por cobro, con su fecha, para no confundir el cobro
+            // ya pagado con el siguiente del mismo cargo.
+            return ocurrencias.map((oc) => ({
+              gastoId: g.id,
+              nombre: g.nombre,
+              monto: oc.cantidad,
+              fecha: oc.fecha,
+              pagadoAdelantado: !!(g.pagadoAdelantadoHasta && new Date(g.pagadoAdelantadoHasta) >= oc.fecha),
+              futuro: claveFechaCalendario(oc.fecha) > claveHoy,
+            }));
           })
-          .filter((c) => c.fecha !== null);
+          .sort((a, b) => a.fecha.getTime() - b.fecha.getTime());
 
         const comprado = comprasBase.reduce((s, c) => s + c.neto, 0);
         const pagado = comprasBase.reduce((s, c) => s + Math.min(c.neto, c.montoPagado), 0) + pagos
           .filter((p) => p.tarjetaId === t.id && !p.compraTarjetaId && enMesActual(p.fecha))
           .reduce((s, p) => s + p.cantidad, 0);
-        const cargosPendientes = cargosBase.filter((c) => !c.pagadoAdelantado).reduce((s, c) => s + c.monto, 0);
+        const cargosPendientes = cargosBase.filter((c) => !c.pagadoAdelantado && !c.futuro).reduce((s, c) => s + c.monto, 0);
         const debeVista = Math.max(0, comprado - pagado) + cargosPendientes;
 
         const comprasTarjeta = comprasBase.filter((c) => !soloPendientes || !c.pagada);
@@ -178,7 +208,7 @@ function DeudaTarjetasExpandible({
           tarjeta: t,
           debeVista,
           comprasTarjeta,
-          cargosDomiciliados: cargosBase.filter((c) => !soloPendientes || !c.pagadoAdelantado),
+          cargosDomiciliados: cargosBase.filter((c) => !soloPendientes || (!c.pagadoAdelantado && !c.futuro)),
         };
       });
 
@@ -248,24 +278,36 @@ function DeudaTarjetasExpandible({
                         </span>
                       </li>
                     ))}
-                    {cargosDomiciliados.map((c, i) => (
-                      <li key={`cargo-${i}`} className="flex items-center justify-between gap-2 text-sm">
-                        <span
-                          className={`min-w-0 flex-1 truncate ${
-                            c.pagadoAdelantado ? 'text-gray-400 line-through' : 'text-gray-700'
-                          }`}
-                        >
-                          {c.nombre}
-                        </span>
-                        <span
-                          className={`font-semibold flex-shrink-0 ${
-                            c.pagadoAdelantado ? 'text-gray-400' : 'text-red-600'
-                          }`}
-                        >
-                          {formatearMoneda(c.monto)}
-                        </span>
-                      </li>
-                    ))}
+                    {cargosDomiciliados.map((c) => {
+                      const clave = `${c.gastoId}|${c.fecha.toISOString()}`;
+                      const gris = c.pagadoAdelantado || c.futuro;
+                      return (
+                        <li key={`cargo-${clave}`} className="flex items-center justify-between gap-2 text-sm">
+                          <input
+                            type="checkbox"
+                            checked={c.pagadoAdelantado}
+                            disabled={guardandoCargo === clave}
+                            onChange={() => togglePagadoCargo(c)}
+                            aria-label={`Marcar ${c.nombre} del ${formatearDiaMes(c.fecha)} como pagado`}
+                            className="w-4 h-4 flex-shrink-0"
+                          />
+                          <span
+                            className={`min-w-0 flex-1 truncate ${
+                              c.pagadoAdelantado ? 'text-gray-400 line-through' : c.futuro ? 'text-gray-400' : 'text-gray-700'
+                            }`}
+                          >
+                            {c.nombre}
+                            {c.futuro && !c.pagadoAdelantado && (
+                              <span className="text-[10px] text-gray-400 ml-1">(próximo)</span>
+                            )}
+                          </span>
+                          <span className="text-xs text-gray-400 flex-shrink-0">{formatearDiaMes(c.fecha)}</span>
+                          <span className={`font-semibold flex-shrink-0 ${gris ? 'text-gray-400' : 'text-red-600'}`}>
+                            {formatearMoneda(c.monto)}
+                          </span>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               );
@@ -691,6 +733,7 @@ export function ResumenFinanciero({ resumen, vista, onCambiarVista, onActualizar
         tarjetas={resumen.deudaTarjetas}
         tarjetasDetalle={resumen.detalleTarjetas}
         vista={vista}
+        onActualizar={onActualizar}
       />
       <GastosDomiciliados items={gastosGasolinaItems} onActualizar={onActualizar} />
 
