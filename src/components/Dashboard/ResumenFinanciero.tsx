@@ -283,14 +283,6 @@ function DeudaTarjetasExpandible({
                       const gris = c.pagadoAdelantado || c.futuro;
                       return (
                         <li key={`cargo-${clave}`} className="flex items-center justify-between gap-2 text-sm">
-                          <input
-                            type="checkbox"
-                            checked={c.pagadoAdelantado}
-                            disabled={guardandoCargo === clave}
-                            onChange={() => togglePagadoCargo(c)}
-                            aria-label={`Marcar ${c.nombre} del ${formatearDiaMes(c.fecha)} como pagado`}
-                            className="w-4 h-4 flex-shrink-0"
-                          />
                           <span
                             className={`min-w-0 flex-1 truncate ${
                               c.pagadoAdelantado ? 'text-gray-400 line-through' : c.futuro ? 'text-gray-400' : 'text-gray-700'
@@ -305,6 +297,14 @@ function DeudaTarjetasExpandible({
                           <span className={`font-semibold flex-shrink-0 ${gris ? 'text-gray-400' : 'text-red-600'}`}>
                             {formatearMoneda(c.monto)}
                           </span>
+                          <input
+                            type="checkbox"
+                            checked={c.pagadoAdelantado}
+                            disabled={guardandoCargo === clave}
+                            onChange={() => togglePagadoCargo(c)}
+                            aria-label={`Marcar ${c.nombre} del ${formatearDiaMes(c.fecha)} como pagado`}
+                            className="w-4 h-4 flex-shrink-0"
+                          />
                         </li>
                       );
                     })}
