@@ -271,6 +271,8 @@ function TarjetasContenido() {
   };
 
   const pagosDeCompra = (compraId: number) => pagos.filter((p) => p.compraTarjetaId === compraId);
+  const compraPagada = (c: ICompraTarjeta) =>
+    pagosDeCompra(c.id).reduce((s, p) => s + p.cantidad, 0) >= netoCompra(c) - 0.01;
 
   const apartadoCompra = (compra: ICompraTarjeta) => {
     const mensualidad = calcularMontoMensualMSI(netoCompra(compra), compra.numeroMeses ?? 1);
@@ -831,7 +833,9 @@ function TarjetasContenido() {
                           </div>
                           <div className="flex items-center gap-3 flex-shrink-0">
                             <div className="text-right">
-                              <p className="font-bold text-red-600 whitespace-nowrap">{formatearMoneda(netoCompra(c))}</p>
+                              <p className={`font-bold whitespace-nowrap ${compraPagada(c) ? 'text-gray-400 line-through' : 'text-red-600'}`}>
+                                {formatearMoneda(netoCompra(c))}
+                              </p>
                               {(c.devoluciones?.length ?? 0) > 0 && (
                                 <p className="text-xs text-gray-400 whitespace-nowrap line-through">{formatearMoneda(c.cantidad)}</p>
                               )}
